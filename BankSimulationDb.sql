@@ -1,24 +1,41 @@
 ﻿-- =============================================
--- BANKA SİMÜLASYONU VERİTABANI ŞEMASI
--- Temiz SQL Script (EF Core Bağımlılığı Yok)
--- 38 Tablo - 9 Modül
+-- BANKA SIMULASYONU VERITABANI SEMASI
+-- Temiz SQL Script (EF Core bagimliligi yok)
+-- 38 Tablo - 9 Modul
 -- =============================================
 
--- Veritabanını Oluştur
-IF EXISTS (SELECT * FROM sys.databases WHERE name = 'BankSimulationDb')
+-- Guvenlik: Varsayilan olarak mevcut veritabani DROP edilmez.
+DECLARE @ALLOW_DROP BIT = 0; -- 1 yaparsaniz DB drop edilir ve yeniden olusur.
+
+IF @ALLOW_DROP = 1
 BEGIN
-    ALTER DATABASE BankSimulationDb SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-    DROP DATABASE BankSimulationDb;
+    IF EXISTS (SELECT * FROM sys.databases WHERE name = 'BankSimulationDb')
+    BEGIN
+        PRINT 'Dropping existing BankSimulationDb (ALLOW_DROP = 1)...';
+        ALTER DATABASE BankSimulationDb SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+        DROP DATABASE BankSimulationDb;
+    END
+END
+ELSE
+BEGIN
+    IF EXISTS (SELECT * FROM sys.databases WHERE name = 'BankSimulationDb')
+        PRINT ''WARNING: BankSimulationDb already exists. Skipping DROP (set @ALLOW_DROP = 1 to recreate).'';
 END
 GO
 
-CREATE DATABASE BankSimulationDb;
+IF DB_ID('BankSimulationDb') IS NULL
+BEGIN
+    CREATE DATABASE BankSimulationDb;
+    PRINT ''Created BankSimulationDb.'';
+END
+ELSE
+BEGIN
+    PRINT ''Using existing BankSimulationDb.'';
+END
 GO
 
 USE BankSimulationDb;
-GO
-
--- =============================================
+GO-- =============================================
 -- MODÜL 1: USER MANAGEMENT (5 Tablo)
 -- =============================================
 
@@ -730,3 +747,4 @@ CREATE TABLE [card_limits] (
 PRINT 'Veritabanı başarıyla oluşturuldu: BankSimulationDb';
 PRINT 'Toplam 38 tablo oluşturuldu.';
 GO
+

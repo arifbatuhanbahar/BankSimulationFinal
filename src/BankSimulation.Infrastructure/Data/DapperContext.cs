@@ -12,11 +12,11 @@ public class DapperContext
     public DapperContext(IConfiguration configuration)
     {
         _configuration = configuration;
-        // appsettings.json dosyasındaki "DefaultConnection" adresini alıyoruz
+        // appsettings.json dosyasindaki "DefaultConnection" adresini okur
         _connectionString = _configuration.GetConnectionString("DefaultConnection")!;
     }
 
-    // Bu metod her çağrıldığında yeni bir veritabanı bağlantısı oluşturur
+    // Her cagrida yeni bir veritabani baglantisi olusturur
     public IDbConnection CreateConnection()
         => new SqlConnection(_connectionString);
 }

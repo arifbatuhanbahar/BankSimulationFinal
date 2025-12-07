@@ -1,3 +1,4 @@
+using System.Data;
 using BankSimulation.Domain.Entities.Compliance;
 using BankSimulation.Domain.Enums;
 using BankSimulation.Infrastructure.Data;
@@ -18,8 +19,18 @@ public class ComplianceController : ControllerBase
         DefaultTypeMap.MatchNamesWithUnderscores = true;
     }
 
+    [HttpGet("kyc-documents/{userId}")]
+    public async Task<ActionResult<IEnumerable<KycDocument>>> GetKycDocuments(int userId)
+    {
+        using var connection = _context.CreateConnection();
+        var docs = await connection.QueryAsync<KycDocument>(
+            "SELECT TOP 50 * FROM kyc_documents WHERE user_id = @UserId ORDER BY upload_date DESC",
+            new { UserId = userId });
+        return Ok(docs);
+    }
+
     [HttpPost("upload-document")]
-    public async Task<ActionResult<KycDocument>> UploadDocument(KycDocumentRequest request)
+    public async Task<ActionResult> UploadDocument(KycDocumentRequest request)
     {
         using var connection = _context.CreateConnection();
 
@@ -35,15 +46,16 @@ public class ComplianceController : ControllerBase
             SELECT CAST(SCOPE_IDENTITY() as int);";
 
         var filePath = $"/uploads/users/{request.UserId}/{Guid.NewGuid()}.pdf";
-        
-        var id = await connection.QuerySingleAsync<int>(sql, new { 
-            request.UserId, 
-            DocumentType = request.DocumentType.ToString(), 
-            request.DocumentNumber, 
-            FilePath = filePath 
+
+        var id = await connection.QuerySingleAsync<int>(sql, new
+        {
+            request.UserId,
+            DocumentType = request.DocumentType.ToString(),
+            request.DocumentNumber,
+            FilePath = filePath
         });
 
-        return Ok(new { Message = "Belge yüklendi", DocumentId = id });
+        return Ok(new { Message = "Belge yüklendi", DocumentId = id, FilePath = filePath });
     }
 
     [HttpPost("verify-document")]
@@ -53,7 +65,7 @@ public class ComplianceController : ControllerBase
         connection.Open();
         using var transaction = connection.BeginTransaction();
 
-        try 
+        try
         {
             var status = isApproved ? VerificationStatus.Verified.ToString() : VerificationStatus.Rejected.ToString();
 
@@ -64,7 +76,7 @@ public class ComplianceController : ControllerBase
                     rejection_reason = @Reason, 
                     verified_by = 1 
                 WHERE document_id = @Id";
-            
+
             await connection.ExecuteAsync(updateDocSql, new { Status = status, Reason = rejectionReason, Id = documentId }, transaction);
 
             if (isApproved)
@@ -107,11 +119,15 @@ public class ComplianceController : ControllerBase
                 );
                 SELECT CAST(SCOPE_IDENTITY() as int);";
 
-            var sarId = await connection.QuerySingleAsync<int>(sarSql, new {
-                request.UserId, request.TransactionId, 
-                ReportType = request.ReportType.ToString(), 
-                request.Description, RiskScore = riskScore,
-                IsMasak = isMasak, MasakDate = isMasak ? (DateTime?)DateTime.Now : null
+            var sarId = await connection.QuerySingleAsync<int>(sarSql, new
+            {
+                request.UserId,
+                request.TransactionId,
+                ReportType = request.ReportType.ToString(),
+                request.Description,
+                RiskScore = riskScore,
+                IsMasak = isMasak,
+                MasakDate = isMasak ? (DateTime?)DateTime.Now : null
             }, transaction);
 
             if (isMasak)
@@ -125,9 +141,11 @@ public class ComplianceController : ControllerBase
                         @UserId, @TransactionId, 'SuspiciousReport', 
                         @Data, GETDATE(), DATEADD(year, 10, GETDATE())
                     );";
-                
-                await connection.ExecuteAsync(masakSql, new {
-                    request.UserId, request.TransactionId,
+
+                await connection.ExecuteAsync(masakSql, new
+                {
+                    request.UserId,
+                    request.TransactionId,
                     Data = $"{{ 'reason': '{request.Description}', 'sar_id': {sarId} }}"
                 }, transaction);
             }
@@ -140,6 +158,112 @@ public class ComplianceController : ControllerBase
             transaction.Rollback();
             return StatusCode(500, "Raporlama hatası");
         }
+    }
+
+    [HttpGet("consents/{userId}")]
+    public async Task<ActionResult<IEnumerable<KvkkConsent>>> GetConsents(int userId)
+    {
+        using var connection = _context.CreateConnection();
+        var consents = await connection.QueryAsync<KvkkConsent>(
+            "SELECT * FROM kvkk_consents WHERE user_id = @UserId ORDER BY granted_at DESC",
+            new { UserId = userId });
+        return Ok(consents);
+    }
+
+    [HttpPost("consents")]
+    public async Task<IActionResult> UpsertConsent(KvkkConsentRequest request)
+    {
+        using var connection = _context.CreateConnection();
+        connection.Open();
+        using var transaction = connection.BeginTransaction();
+
+        try
+        {
+            var exists = await connection.ExecuteScalarAsync<int>(
+                "SELECT COUNT(1) FROM kvkk_consents WHERE user_id = @UserId AND consent_type = @Type",
+                new { request.UserId, Type = request.ConsentType.ToString() }, transaction);
+
+            if (exists > 0)
+            {
+                var updateSql = @"
+                    UPDATE kvkk_consents
+                    SET consent_given = @Given,
+                        consent_text = @Text,
+                        consent_version = @Version,
+                        granted_at = GETDATE(),
+                        revoked_at = CASE WHEN @Given = 0 THEN GETDATE() ELSE NULL END,
+                        ip_address = @Ip
+                    WHERE user_id = @UserId AND consent_type = @Type;";
+
+                await connection.ExecuteAsync(updateSql, new
+                {
+                    request.UserId,
+                    Type = request.ConsentType.ToString(),
+                    Given = request.ConsentGiven,
+                    Text = request.ConsentText ?? "KVKK Aydinlatma Metni",
+                    Version = request.ConsentVersion ?? "v1.0",
+                    Ip = request.IpAddress
+                }, transaction);
+            }
+            else
+            {
+                var insertSql = @"
+                    INSERT INTO kvkk_consents (
+                        user_id, consent_type, consent_given, consent_text,
+                        consent_version, granted_at, revoked_at, ip_address
+                    )
+                    VALUES (
+                        @UserId, @Type, @Given, @Text,
+                        @Version, GETDATE(), NULL, @Ip
+                    );";
+
+                await connection.ExecuteAsync(insertSql, new
+                {
+                    request.UserId,
+                    Type = request.ConsentType.ToString(),
+                    Given = request.ConsentGiven,
+                    Text = request.ConsentText ?? "KVKK Aydinlatma Metni",
+                    Version = request.ConsentVersion ?? "v1.0",
+                    Ip = request.IpAddress
+                }, transaction);
+            }
+
+            transaction.Commit();
+            return Ok(new { Message = "Rıza kaydı güncellendi." });
+        }
+        catch
+        {
+            transaction.Rollback();
+            return StatusCode(500, "Rıza kaydı güncellenemedi.");
+        }
+    }
+
+    [HttpGet("kvkk-requests/{userId}")]
+    public async Task<ActionResult<IEnumerable<KvkkDataRequest>>> GetKvkkRequests(int userId)
+    {
+        using var connection = _context.CreateConnection();
+        var requests = await connection.QueryAsync<KvkkDataRequest>(
+            "SELECT * FROM kvkk_data_requests WHERE user_id = @UserId ORDER BY request_date DESC",
+            new { UserId = userId });
+        return Ok(requests);
+    }
+
+    [HttpPost("kvkk-requests")]
+    public async Task<IActionResult> CreateKvkkRequest(KvkkDataRequestCreate request)
+    {
+        using var connection = _context.CreateConnection();
+        var sql = @"
+            INSERT INTO kvkk_data_requests (user_id, request_type, status, request_date)
+            VALUES (@UserId, @Type, 'Pending', GETDATE());
+            SELECT CAST(SCOPE_IDENTITY() as int);";
+
+        var id = await connection.QuerySingleAsync<int>(sql, new
+        {
+            request.UserId,
+            Type = request.RequestType.ToString()
+        });
+
+        return Ok(new { RequestId = id, Message = "KVKK talebi alındı." });
     }
 }
 
@@ -156,4 +280,20 @@ public class SarRequest
     public int? TransactionId { get; set; }
     public SarReportType ReportType { get; set; }
     public string Description { get; set; } = null!;
+}
+
+public class KvkkConsentRequest
+{
+    public int UserId { get; set; }
+    public ConsentType ConsentType { get; set; }
+    public bool ConsentGiven { get; set; }
+    public string? ConsentText { get; set; }
+    public string? ConsentVersion { get; set; }
+    public string? IpAddress { get; set; }
+}
+
+public class KvkkDataRequestCreate
+{
+    public int UserId { get; set; }
+    public KvkkRequestType RequestType { get; set; }
 }
